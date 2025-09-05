@@ -1,0 +1,124 @@
+// routes/auth.js
+import express from "express";
+import bcrypt from "bcrypt";
+import jwt from "jsonwebtoken";
+import User from "../models/User.js";
+
+const router = express.Router();
+
+// ====================== SIGNUP ======================
+router.post("/signup", async (req, res) => {
+  const { name, email, password, accountType, businessName } = req.body;
+
+  try {
+    // 1. Check for existing user
+    let user = await User.findOne({ email });
+    if (user) return res.status(400).json({ message: "User already exists" });
+
+    // 2. Validate account type
+    if (!["customer", "business"].includes(accountType)) {
+      return res.status(400).json({ message: "Invalid account type" });
+    }
+
+    // 3. Require business name if account type is business
+    if (accountType === "business" && !businessName) {
+      return res.status(400).json({ message: "Business name is required for business accounts" });
+    }
+
+    // 4. Hash password
+    const hashedPassword = await bcrypt.hash(password, 10);
+
+    // 5. Create and save user
+    user = new User({
+      name,
+      email,
+      password: hashedPassword,
+      accountType,
+      businessName,
+    });
+
+    await user.save();
+
+    // 6. Create JWT token
+    const token = jwt.sign({ userId: user._id }, process.env.JWT_SECRET, {
+      expiresIn: "7d",
+    });
+
+    // 7. Respond
+    res.status(201).json({
+      token,
+      user: {
+        userId: user._id,
+        name: user.name,
+        email: user.email,
+        accountType: user.accountType,
+        businessName: user.businessName,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+// ====================== LOGIN ======================
+router.post("/login", async (req, res) => {
+  const { email, password } = req.body;
+  try {
+    const user = await User.findOne({ email });
+    if (!user) return res.status(400).json({ message: "Invalid credentials" });
+
+    const isMatch = await bcrypt.compare(password, user.password);
+    if (!isMatch) return res.status(400).json({ message: "Invalid credentials" });
+
+    const token = jwt.sign({ userId: user._id }, process.env.JWT_SECRET, {
+      expiresIn: "7d",
+    });
+
+    res.status(200).json({
+      token,
+      user: {
+        userId: user._id,
+        name: user.name,
+        email: user.email,
+        businessName: user.businessName,
+        accountType: user.accountType,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+// ====================== AUTH MIDDLEWARE ======================
+function authMiddleware(req, res, next) {
+  const authHeader = req.headers.authorization || "";
+  const token = authHeader.startsWith("Bearer ") ? authHeader.split(" ")[1] : null;
+
+  if (!token) {
+    return res.status(401).json({ message: "No token provided" });
+  }
+
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    req.userId = decoded.userId || decoded.id || decoded.sub;
+    if (!req.userId) {
+      return res.status(401).json({ message: "Invalid token payload" });
+    }
+    next();
+  } catch (err) {
+    return res.status(401).json({ message: "Invalid token", error: err.message });
+  }
+}
+
+// ====================== /ME ROUTE ======================
+router.get("/me", authMiddleware, async (req, res) => {
+  try {
+    const user = await User.findById(req.userId).select("-password");
+    if (!user) return res.status(404).json({ message: "User not found" });
+    res.json({ user });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+export default router;  // ✅ ESM default export
